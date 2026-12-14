@@ -85,6 +85,11 @@ L, R = 12, 308              # text margins (ink edges)
 BOX_L, BOX_R = 6, 314      # highlights, boxes, footer rule
 ROW_TOP, ROW_H = 42, 20     # list rows
 FOOT = 162                 # footer baseline
+# Action bar, as in Gh0st OS: the screen sits right over the number row, so a chip drawn at the bottom
+# edge above keys 4 to 8 is run by the key under it. 4 is Esc, 5 6 7 are the screen's actions, 8 the ≡.
+SOFTKEY_X = (49, 105, 161, 217, 273)   # centres of keys 4 to 8 (Gh0st's softkey_x)
+CHIP_BASE = 159                        # chip word baseline
+MENU = '≡'
 
 
 def log(*a):
@@ -911,6 +916,8 @@ SYM = {26: '!', 27: '@', 39: '#', 40: '$', 41: '%', 43: '^', 51: '&', 52: '*', 5
 K_ESC, K_TAB, K_BACKSPACE, K_ENTER, K_SPACE, K_SHIFT = 1, 15, 14, 28, 57, 42
 K_UP, K_DOWN, K_LEFT, K_RIGHT, K_DELETE = 103, 108, 105, 106, 111
 NAV = {33: K_UP, 45: K_DOWN, 44: K_LEFT, 46: K_RIGHT}   # APPLaunch: F/X/Z/C act as arrows
+K_4 = 5                                                  # number key 4: Esc
+SOFTKEYS = {5: 0, 6: 1, 7: 2, 8: 3, 9: 4}                # evdev codes of keys 4 to 8 -> chip slot 0 to 4
 
 
 # ---------------------------------------------------------------- UI
@@ -938,6 +945,8 @@ class App:
         self.addresses = []
         self.addresses_at = 0
         self.fonts = {}
+        self.pressed = None                # chip slot whose key is down
+        self.armed = None                  # (screen, slot) of a chip pressed once that asks for a second press
 
     # ---- fonts
     def font(self, kind, size):
@@ -996,13 +1005,35 @@ class App:
             d.ellipse((cx - 3, 13, cx + 3, 19), fill=colour)       # centred on the label's capitals
             status_w = w + 14
         self.text(d, (L, 20), title, size=17, kind='title', max_width=R - L - status_w - 12)
-        self.text(d, (L, 35), sub, size=11, fill=MUTED, max_width=R - L)
+        if self.message and time.monotonic() < self.message_until:     # a toast stands in for the subtitle
+            self.text(d, (L, 35), self.message, size=11, fill=self.message_colour, max_width=R - L)
+        else:
+            self.text(d, (L, 35), sub, size=11, fill=MUTED, max_width=R - L)
+
+    def action_bar(self, d):
+        """Chips over number keys 5 to 8, as in Gh0st OS: a word over its key and a short bar under it at the
+        screen's edge. Pressing the key under a chip runs it."""
+        d.line((BOX_L, 146, BOX_R, 146), fill=RULE)
+        bold = self.font('bold', 11)
+        for slot, label, style, _ in self.chips():
+            x = SOFTKEY_X[slot]
+            armed = self.armed == (self.screen, slot)
+            word, bar = {'main': (ACCENT, FG), 'danger': (RED, RED), 'confirm': (RED, RED),
+                         'off': (DIM, RULE)}.get(style, (FG, DIM))
+            if self.pressed == slot and style != 'off':
+                bar = ACCENT
+            if label == MENU:
+                for dy in (-8, -5, -2):
+                    d.line((x - 6, CHIP_BASE + dy, x + 6, CHIP_BASE + dy), fill=word, width=1)
+            else:
+                while label and d.textlength(label, font=bold) > 52:
+                    label = label[:-1]
+                d.text((x, CHIP_BASE), label, font=bold, fill=word, anchor='ms')
+            d.rounded_rectangle((x - 9, 166 - (1 if armed else 0), x + 9, 168), radius=1, fill=bar)
 
     def footer(self, d, keys):
+        """Key hints, for screens where the digits type and no chip can run."""
         d.line((BOX_L, 146, BOX_R, 146), fill=RULE)
-        if self.message and time.monotonic() < self.message_until:
-            self.text(d, (L, FOOT), self.message, size=11, fill=self.message_colour, max_width=R - L)
-            return
         small = self.font('regular', 11)
         items = [(k, a, d.textlength(k + ' ' + a, font=small)) for k, a in keys]
         while len(items) > 1 and sum(w for *_, w in items) + 10 * (len(items) - 1) > R - L:
@@ -1083,21 +1114,22 @@ class App:
                                       'on the same Wi-Fi. This Cardputer shows',
                                       f'up there as “{self.core.config["alias"]}”.']):
                 self.text(d, (L, 78 + i * 16), line, size=12, fill=MUTED, max_width=R - L)
-            self.text(d, (L, 134), 'A adds a device by IP (e.g. Tailscale).', size=12, fill=FAINT, max_width=R - L)
+            self.text(d, (L, 134), 'Add IP (key 7) for networks like Tailscale.', size=12, fill=FAINT,
+                      max_width=R - L)
         for slot, i in enumerate(range(self.top, min(self.top + VISIBLE, len(peers)))):
             p = peers[i]
             right = p.ip if not p.model else f'{p.model}'
             self.row(d, slot, i == self.selected, p.alias, right,
                      marker=self.device_icon(p.type, ACCENT if i == self.selected else MUTED))
         self.scrollbar(d, len(peers), self.top)
-        self.footer(d, [('Enter', 'Send'), ('R', 'Rescan'), ('A', 'Add IP'), ('S', 'Setup'), ('ESC', 'Exit')])
+        self.action_bar(d)
 
     def draw_menu(self, d):
         p = self.target
         self.header(d, 'Send to', f'{p.alias}  ·  {p.ip}' + (f'  ·  {p.model}' if p.model else ''))
         for i, (label, _) in enumerate(self.menu_items()):
             self.row(d, i, i == self.menu, label)
-        self.footer(d, [('Enter', 'Choose'), ('ESC', 'Back')])
+        self.action_bar(d)
 
     def menu_items(self):
         items = [('Files and folders', 'files'), ('Text message', 'text')]
@@ -1137,11 +1169,7 @@ class App:
             self.row(d, slot, i == sel, name, '' if is_dir else human_size(size),
                      left_colour=FG, marker=marker)
         self.scrollbar(d, len(entries), b['top'])
-        keys = [('Space', 'Mark'), ('Enter', 'Open/Send')]
-        if marked:
-            keys.append(('Y', f'Send {len(marked)}'))
-        keys += [('⌫', 'Up'), ('ESC', 'Back')]
-        self.footer(d, keys)
+        self.action_bar(d)
 
     def draw_input(self, d):
         box = self.input
@@ -1193,7 +1221,7 @@ class App:
         free = shutil.disk_usage(DOWNLOADS if DOWNLOADS.exists() else HOME).free
         if total > free:
             self.text(d, (R, 130), f'Only {human_size(free)} free', size=12, fill=RED, anchor_right=True)
-        self.footer(d, [('Y', 'Accept'), ('N', 'Decline')])
+        self.action_bar(d)
 
     def draw_transfer(self, d):
         t = self.core.transfer
@@ -1238,10 +1266,7 @@ class App:
         elif t.finished():
             text = t.error or {'declined': f'{t.peer} declined', 'cancelled': 'Cancelled'}.get(t.state, t.state)
             self.text(d, (L, 133), text, size=12, fill=colours.get(t.state, RED), max_width=R - L)
-        if t.finished():
-            self.footer(d, [('Enter', 'OK')])
-        else:
-            self.footer(d, [('ESC', 'Cancel')])
+        self.action_bar(d)
 
     def draw_message(self, d):
         alias, text, scroll = self.showing_message
@@ -1262,10 +1287,7 @@ class App:
         self.message_lines = len(lines)
         for i, line in enumerate(lines[scroll:scroll + 6]):
             d.text((L, 56 + i * 17), line, font=font, fill=FG, anchor='ls')
-        keys = [('Enter', 'Close'), ('S', 'Save as file')]
-        if len(lines) > 6:
-            keys.insert(1, ('F/X', 'Scroll'))
-        self.footer(d, keys)
+        self.action_bar(d)
 
     def settings_rows(self):
         c = self.core.config
@@ -1279,7 +1301,7 @@ class App:
         self.header(d, 'Setup', f'{APP_NAME} {VERSION}  ·  works with LocalSend 2.x')
         for i, (label, value, editable) in enumerate(self.settings_rows()):
             self.row(d, i, i == self.settings_row, label, value, right_colour=FG if editable else FAINT)
-        self.footer(d, [('F/X', 'Move'), ('Enter', 'Change'), ('ESC', 'Back')])
+        self.action_bar(d)
 
     # ---- actions
     def open_browser(self, folder):
@@ -1392,6 +1414,8 @@ class App:
                 if self.shift_alone:      # tapped on its own: applies to the next key
                     self.shift_sticky = not self.shift_sticky
             return
+        if code in SOFTKEYS:              # the chip over a held key shows it pressed
+            self.pressed = SOFTKEYS[code] if value else None
         if value == 0:
             return
         self.shift_alone = False
@@ -1410,8 +1434,162 @@ class App:
         repeat = value == 2
         if repeat and code not in (K_UP, K_DOWN, K_BACKSPACE):
             return
+        if self.armed and SOFTKEYS.get(code) != self.armed[1]:
+            self.armed = None             # any other key disarms a chip that asked for a second press
+        if code == K_4:
+            code = K_ESC                  # key 4 is Esc, as in Gh0st OS and the template apps
+        elif code in SOFTKEYS:
+            return self.press_chip(SOFTKEYS[code])
         getattr(self, 'key_' + self.screen)(code)
 
+    # ---- action bar: (slot, label, style, action); slot 1 to 4 is key 5 to 8.
+    # style: '' plain, 'main' the screen's main action, 'danger', 'confirm' (danger, press twice), 'off'.
+    def chips(self):
+        fn = getattr(self, 'chips_' + self.screen, None)
+        return fn() if fn else []
+
+    def press_chip(self, slot):
+        for s, _, style, action in self.chips():
+            if s != slot or style == 'off':
+                continue
+            if style == 'confirm' and self.armed != (self.screen, slot):
+                self.armed = (self.screen, slot)
+                self.toast(f'Press {slot + 4} again to confirm', RED, 3)
+                return
+            self.armed = None
+            self.message_until = 0
+            action()
+            return
+
+    def chips_home(self):
+        return [(1, 'Rescan', '', self.rescan), (3, 'Add IP', '', self.add_device),
+                (4, MENU, '', self.open_settings)]
+
+    def chips_menu(self):
+        items = self.menu_items()
+        chips = [(1, 'Files', '', lambda: self.choose('files'))]
+        if len(items) == 2:
+            chips.append((3, 'Text', '', lambda: self.choose('text')))
+        else:
+            chips += [(2, 'Text', '', lambda: self.choose('text')),
+                      (3, 'Forget', 'confirm', lambda: self.choose('forget'))]
+        return chips
+
+    def chips_browser(self):
+        b = self.browser
+        entries, marked = b['entries'], b['marked']
+        here = entries[b['selected']][0] if entries else None
+        top = b['dir'].parent == b['dir']
+        return [(1, 'Unmark' if here in marked else 'Mark', '' if entries else 'off', self.mark),
+                (2, 'Up', 'off' if top else '', self.folder_up),
+                (3, f'Send {len(marked)}' if marked else 'Send', 'main' if marked else 'off', self.send_marked)]
+
+    def chips_incoming(self):
+        return [(1, 'Decline', 'danger', lambda: self.answer(False)),
+                (3, 'Accept', 'main', lambda: self.answer(True))]
+
+    def chips_transfer(self):
+        t = self.core.transfer
+        if t is None or t.finished():
+            return []
+        return [(2, 'Cancel', 'danger', self.cancel_transfer)]
+
+    def chips_message(self):
+        return [(2, 'Save', '', self.save_message)]
+
+    def chips_settings(self):
+        if self.settings_row != 1:
+            return []
+        return [(1, 'Prev', '', self.toggle_accept), (3, 'Next', '', self.toggle_accept)]
+
+    # ---- screen actions, shared by chips and keys
+    def add_device(self):
+        self.ask('Add device', 'add', hint='IP address or name, optionally :port', ok='Add')
+
+    def open_settings(self):
+        self.settings_row = 0
+        self.screen = 'settings'
+
+    def choose(self, action):
+        if action == 'files':
+            self.browser = None
+            start = Path(self.core.config.get('last_dir') or HOME)
+            self.open_browser(start if start.is_dir() else HOME)
+            self.screen = 'browser'
+        elif action == 'text':
+            self.ask('Message', 'text', hint='to ' + self.target.alias, ok='Send')
+        elif action == 'forget':
+            p = self.target
+            self.core.config['manual'] = [m for m in self.core.config.get('manual', [])
+                                          if not (m['ip'] == p.ip and m.get('port', PORT) == p.port)]
+            save_config(self.core.config)
+            with self.core.lock:
+                self.core.peers.pop(p.key(), None)
+            self.screen = 'home'
+
+    def mark(self):
+        b = self.browser
+        entries = b['entries']
+        if not entries:
+            return
+        path = entries[b['selected']][0]
+        if path in b['marked']:
+            b['marked'].remove(path)
+        else:
+            b['marked'].append(path)
+        b['selected'] = min(b['selected'] + 1, len(entries) - 1)
+
+    def folder_up(self):
+        b = self.browser
+        parent = b['dir'].parent
+        if parent != b['dir']:
+            previous = b['dir']
+            self.open_browser(parent)
+            for i, (p, _, _) in enumerate(self.browser['entries']):
+                if p == previous:
+                    self.browser['selected'] = i
+
+    def send_marked(self):
+        if self.browser['marked']:
+            self.start_send(paths=list(self.browser['marked']))
+
+    def answer(self, accept):
+        inc = self.core.incoming
+        if inc is None:
+            self.screen = 'home'
+            return
+        inc.decision = accept
+        inc.answered.set()
+        with self.core.lock:
+            self.core.incoming = None
+        self.screen = 'transfer' if accept else 'home'
+
+    def cancel_transfer(self):
+        t = self.core.transfer
+        if t is None or t.finished():
+            return
+        if t.direction == 'send':
+            abort_send(t)
+        else:
+            t.cancel.set()
+            with self.core.lock:
+                t.state = 'cancelled'
+                t.error = 'Cancelled'
+        self.toast('Cancelling…', YELLOW, 2)
+
+    def save_message(self):
+        _, text, _ = self.showing_message
+        DOWNLOADS.mkdir(parents=True, exist_ok=True)
+        path = unique_path(DOWNLOADS / f'message-{time.strftime("%Y%m%d-%H%M%S")}.txt')
+        path.write_text(text)
+        self.toast('Saved ' + path.name, GREEN)
+
+    def toggle_accept(self):
+        c = self.core.config
+        c['accept'] = 'auto' if c.get('accept') != 'auto' else 'ask'
+        save_config(c)
+
+    # ---- keys per screen (Enter, Esc, arrows, and the letter shortcuts)
     def key_home(self, code):
         peers = self.core.peer_list()
         if code in (K_ESC, 41):
@@ -1427,10 +1605,9 @@ class App:
         elif code == 19:   # R
             self.rescan()
         elif code == 30:   # A
-            self.ask('Add device', 'add', hint='IP address or name, optionally :port', ok='Add')
+            self.add_device()
         elif code == 31:   # S
-            self.settings_row = 0
-            self.screen = 'settings'
+            self.open_settings()
 
     def key_menu(self, code):
         items = self.menu_items()
@@ -1441,22 +1618,7 @@ class App:
         elif code == K_DOWN:
             self.menu = (self.menu + 1) % len(items)
         elif code in (K_ENTER, K_RIGHT):
-            action = items[self.menu][1]
-            if action == 'files':
-                self.browser = None
-                start = Path(self.core.config.get('last_dir') or HOME)
-                self.open_browser(start if start.is_dir() else HOME)
-                self.screen = 'browser'
-            elif action == 'text':
-                self.ask('Message', 'text', hint='to ' + self.target.alias, ok='Send')
-            elif action == 'forget':
-                p = self.target
-                self.core.config['manual'] = [m for m in self.core.config.get('manual', [])
-                                              if not (m['ip'] == p.ip and m.get('port', PORT) == p.port)]
-                save_config(self.core.config)
-                with self.core.lock:
-                    self.core.peers.pop(p.key(), None)
-                self.screen = 'home'
+            self.choose(items[self.menu][1])
 
     def key_browser(self, code):
         b = self.browser
@@ -1468,20 +1630,9 @@ class App:
         elif code == K_DOWN and entries:
             b['selected'] = (b['selected'] + 1) % len(entries)
         elif code in (K_BACKSPACE, K_LEFT):
-            parent = b['dir'].parent
-            if parent != b['dir']:
-                previous = b['dir']
-                self.open_browser(parent)
-                for i, (p, _, _) in enumerate(self.browser['entries']):
-                    if p == previous:
-                        self.browser['selected'] = i
-        elif code == K_SPACE and entries:
-            path = entries[b['selected']][0]
-            if path in b['marked']:
-                b['marked'].remove(path)
-            else:
-                b['marked'].append(path)
-            b['selected'] = min(b['selected'] + 1, len(entries) - 1)
+            self.folder_up()
+        elif code == K_SPACE:
+            self.mark()
         elif code in (K_ENTER, K_RIGHT) and entries:
             path, is_dir, _ = entries[b['selected']]
             if is_dir:
@@ -1491,24 +1642,14 @@ class App:
                 if path not in marked:
                     marked.append(path)
                 self.start_send(paths=marked)
-        elif code == 21 and b['marked']:   # Y
-            self.start_send(paths=list(b['marked']))
+        elif code == 21:   # Y
+            self.send_marked()
 
     def key_incoming(self, code):
-        inc = self.core.incoming
-        if inc is None:
-            self.screen = 'home'
-            return
         if code in (21, K_ENTER):          # Y
-            inc.decision = True
+            self.answer(True)
         elif code in (49, K_ESC):          # N
-            inc.decision = False
-        else:
-            return
-        inc.answered.set()
-        with self.core.lock:
-            self.core.incoming = None
-        self.screen = 'transfer' if inc.decision else 'home'
+            self.answer(False)
 
     def key_transfer(self, code):
         t = self.core.transfer
@@ -1518,16 +1659,8 @@ class App:
         if t.finished():
             if code in (K_ENTER, K_ESC, 41, K_SPACE):
                 self.screen = 'home'
-            return
-        if code == K_ESC:
-            if t.direction == 'send':
-                abort_send(t)
-            else:
-                t.cancel.set()
-                with self.core.lock:
-                    t.state = 'cancelled'
-                    t.error = 'Cancelled'
-            self.toast('Cancelling…', YELLOW, 2)
+        elif code == K_ESC:
+            self.cancel_transfer()
 
     def key_message(self, code):
         alias, text, scroll = self.showing_message
@@ -1539,28 +1672,26 @@ class App:
         elif code == K_DOWN:
             self.showing_message = (alias, text, min(max(0, getattr(self, 'message_lines', 0) - 6), scroll + 1))
         elif code == 31:   # S
-            DOWNLOADS.mkdir(parents=True, exist_ok=True)
-            path = unique_path(DOWNLOADS / f'message-{time.strftime("%Y%m%d-%H%M%S")}.txt')
-            path.write_text(text)
-            self.toast('Saved ' + path.name, GREEN)
+            self.save_message()
 
     def key_settings(self, code):
         rows = self.settings_rows()
-        if code in (K_ESC, 41, K_LEFT):
+        if code in (K_ESC, 41):
             save_config(self.core.config)
             self.screen = 'home'
         elif code == K_UP:
             self.settings_row = (self.settings_row - 1) % len(rows)
         elif code == K_DOWN:
             self.settings_row = (self.settings_row + 1) % len(rows)
-        elif code in (K_ENTER, K_RIGHT, K_SPACE):
+        elif code == K_LEFT and self.settings_row != 1:
+            save_config(self.core.config)
+            self.screen = 'home'
+        elif code in (K_ENTER, K_RIGHT, K_SPACE, K_LEFT):
             if self.settings_row == 0:
                 self.ask('Name', 'alias', self.core.config['alias'], hint='How other devices see this Cardputer',
                          ok='Save')
             elif self.settings_row == 1:
-                c = self.core.config
-                c['accept'] = 'auto' if c.get('accept') != 'auto' else 'ask'
-                save_config(c)
+                self.toggle_accept()
 
     def tick(self):
         """Switch screens for things that happened on the network."""

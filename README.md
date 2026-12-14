@@ -13,15 +13,18 @@ ZeroSend is an APPLaunch app that speaks the open LocalSend protocol (v2, HTTPS)
 
 ## Keys
 
+The screen sits right over the number row, so ZeroSend works like [Gh0st OS](https://github.com/therezor/CardPuterZeroOS/blob/main/docs/design.md#the-action-bar): each action is a label at the bottom edge of the screen, right above the key that runs it.
+
 | Key | Action |
 |---|---|
+| 4 | back / exit (same as Esc) |
+| 5, 6, 7 | the actions labelled above them: Rescan and Add IP, Files / Text / Forget, Mark / Up / Send, Decline / Accept, Cancel, Save, Prev / Next |
+| 8 (≡) | setup: name, ask first or accept all |
 | F / X | move |
 | Enter | send to the device / open a folder / send the file |
-| Space | mark a file or folder; Y sends everything marked |
-| A | add a device by IP (`100.x.y.z`, `host:port`) |
-| R | rescan |
-| S | setup: name, ask first or accept all |
 | Esc | back / exit |
+
+Forget asks for a second press. While typing, the digits type and the bottom line shows key hints instead. The letter shortcuts still work: R rescan, A add IP (`100.x.y.z`, `host:port`), S setup, Space mark, Y send marked or accept, N decline.
 
 ## Install
 

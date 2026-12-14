@@ -43,7 +43,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageMath
 
 APP_NAME = 'ZeroSend'
 PKG = 'zerosend'
-VERSION = '1.0.0'
+VERSION = '1.1.0'
 PROTOCOL_VERSION = '2.1'
 DEVICE_MODEL = 'CardputerZero'
 DEVICE_TYPE = 'mobile'
